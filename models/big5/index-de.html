@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Big Five Radar – v1</title>
+  <style>
+    :root { --accent: #4f46e5; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, sans-serif; color: #111; background: #fafafa; }
+
+    /* Glassy, sticky titlebar that stays while the page scrolls underneath */
+    .titlebar {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      top: 12px;
+      width: min(1100px, calc(100% - 24px));
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 14px;
+      border-radius: 16px;
+      background: rgba(255,255,255,0.65);
+      backdrop-filter: saturate(120%) blur(10px);
+      border: 1px solid rgba(0,0,0,0.08);
+      box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+      z-index: 1000;
+    }
+    .titlebar h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 0.2px; }
+    .titlebar .meta { font-size: 12px; color: #555; }
+
+    .wrap { width: min(1100px, 100%); margin: 0 auto; padding: 96px 12px 24px; }
+    .grid { display: grid; grid-template-columns: 520px 1fr; gap: 16px; }
+    @media (max-width: 1020px) { .grid { grid-template-columns: 1fr; } }
+
+    canvas { display: block; border: 1px solid #e7e7e7; background: #fff; border-radius: 12px; }
+    .panel { border: 1px solid #e7e7e7; background: #fff; border-radius: 12px; padding: 12px; }
+
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+    .btn { padding: 8px 12px; border-radius: 12px; border: 1px solid #d6d6d6; background: #fff; cursor: pointer; }
+    .btn:hover { background: #f6f6ff; }
+
+    .rows { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .row label { font-size: 13px; color: #333; }
+    .num { width: 32px; padding: 6px 6px; border: 1px solid #ccc; border-radius: 8px; text-align: right; }
+    input[type="range"] { width: 140px; }
+    .small { font-size: 12px; color: #666; }
+
+    /* Hide number arrows */
+    input[type="number"]::-webkit-outer-spin-button,
+    input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type="number"] { -moz-appearance: textfield; }
+
+    .legend { margin-top: 8px; font-size: 12px; color: #555; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <header class="titlebar">
+    <h1>Big Five Radar – v1</h1>
+    <div class="meta">Skala 0…4, Schritt 0,5 · 5 Speichen, keine Durchmesser</div>
+  </header>
+
+  <main class="wrap">
+    <div class="grid">
+      <div>
+        <canvas id="radar" width="520" height="520"></canvas>
+        <div class="controls">
+          <label class="small">Füll-Deckkraft
+            <input type="range" id="alpha" min="0" max="1" step="0.05" value="0.30">
+          </label>
+          <label class="small"><input type="checkbox" id="points" checked> Punkte zeigen</label>
+          <button class="btn" id="savePng">PNG speichern</button>
+          <button class="btn" id="reset">Zurücksetzen</button>
+        </div>
+        <div class="legend">
+          Achsen: Offenheit, Gewissenhaftigkeit, Extraversion, Verträglichkeit, Neurotizismus. Innen sind die Low-Pol-Hinweise markiert.
+        </div>
+      </div>
+      <div class="panel">
+        <div class="rows" id="rows"></div>
+        <div class="legend">Wertevektor [O, C, E, A, N] · Wertebereich 0…4, 0,5er Schritte.</div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+  (function(){
+    const SIZE = 520;
+    const center = { x: SIZE/2, y: SIZE/2 };
+    const levels = 4;          // Ringe 0..4
+    const maxRadius = 200;     // nutzbarer Radius
+    const labelPad = 18;       // Außen-Label Abstand
+
+    // 5 Traits O C E A N – gleichmäßig 72° versetzt
+    // Start bei oben (90°) und Uhrzeigersinn weiter
+    const traits = [
+      { key: 'O', high: 'Offenheit',        low: 'konventionell', angle: 90  },
+      { key: 'C', high: 'Gewissenhaft.',    low: 'flexibel',       angle: 18  },
+      { key: 'E', high: 'Extraversion',     low: 'reserviert',     angle: 306 },
+      { key: 'A', high: 'Verträglichkeit',  low: 'wettbewerbsorientiert', angle: 234 },
+      { key: 'N', high: 'Neurotizismus',    low: 'emotional stabil', angle: 162 },
+    ];
+
+    let values = [2,2,2,2,2]; // Start neutral 2.0
+    let showPoints = true; let fillAlpha = 0.30;
+
+    const canvas = document.getElementById('radar');
+    const ctx = canvas.getContext('2d');
+
+    function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+    function d2r(d){ return Math.PI * d / 180; }
+    function toXY(angleDeg, radius){
+      const a = d2r(angleDeg);
+      return { x: center.x + radius * Math.cos(a), y: center.y - radius * Math.sin(a) };
+    }
+
+    function draw(){
+      const DPR = window.devicePixelRatio || 1;
+      canvas.width = SIZE * DPR; canvas.height = SIZE * DPR; canvas.style.width = SIZE+'px'; canvas.style.height = SIZE+'px';
+      ctx.setTransform(DPR,0,0,DPR,0,0);
+      ctx.clearRect(0,0,SIZE,SIZE);
+
+      // Ringe (0..4)
+      ctx.strokeStyle = '#e4e4e7'; ctx.lineWidth = 1;
+      for(let i=1;i<=levels;i++){
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, i*maxRadius/levels, 0, Math.PI*2);
+        ctx.stroke();
+      }
+
+      // Neutralmarke 2.0
+      ctx.setLineDash([4,4]);
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, (2/4)*maxRadius, 0, Math.PI*2);
+      ctx.strokeStyle = '#c7c7d1'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Achsenspeichen (nur vom Zentrum nach außen)
+      ctx.strokeStyle = '#9ca3af'; ctx.lineWidth = 1.5;
+      traits.forEach(t => {
+        const p = toXY(t.angle, maxRadius);
+        ctx.beginPath(); ctx.moveTo(center.x, center.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+      });
+
+      // Labels: außen High-Pol, innen Low-Pol-Hinweis
+      ctx.fillStyle = '#111'; ctx.font = '12px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      traits.forEach(t => {
+        const outer = toXY(t.angle, maxRadius + labelPad);
+        ctx.fillText(t.high, outer.x, outer.y);
+        const inner = toXY(t.angle, maxRadius * 0.18);
+        ctx.fillStyle = '#6b7280'; ctx.font = '11px ui-sans-serif, system-ui, -apple-system';
+        ctx.fillText(t.low, inner.x, inner.y);
+        ctx.fillStyle = '#111'; ctx.font = '12px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto';
+      });
+
+      // Skalenzahlen nahe Zentrum
+      ctx.fillStyle = '#6b7280'; ctx.font = '10px ui-sans-serif, system-ui'; ctx.textAlign = 'left';
+      for(let i=0;i<=levels;i++){
+        const r = i*maxRadius/levels; ctx.fillText(String(i), center.x + 8, center.y - r);
+      }
+
+      // Polygonpunkte gemäß Werte
+      const pts = values.map((v,i)=> toXY(traits[i].angle, clamp(v,0,4) / 4 * maxRadius));
+      ctx.beginPath(); pts.forEach((p,i)=> i? ctx.lineTo(p.x,p.y) : ctx.moveTo(p.x,p.y)); ctx.closePath();
+      ctx.fillStyle = `rgba(79,70,229,${fillAlpha})`; ctx.strokeStyle = 'rgb(79,70,229)'; ctx.lineWidth = 2; ctx.fill(); ctx.stroke();
+
+      if(showPoints){ ctx.fillStyle = 'rgb(79,70,229)'; pts.forEach(p=>{ ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill(); }); }
+    }
+
+    // UI Wiring
+    const pointsCb = document.getElementById('points');
+    const alphaRange = document.getElementById('alpha');
+    const resetBtn = document.getElementById('reset');
+
+    pointsCb.addEventListener('change', ()=>{ showPoints = pointsCb.checked; draw(); });
+    alphaRange.addEventListener('input', ()=>{ fillAlpha = clamp(parseFloat(alphaRange.value)||0, 0, 1); draw(); });
+    resetBtn.addEventListener('click', ()=>{ values = [2,2,2,2,2]; updateInputs(); draw(); });
+
+    document.getElementById('savePng').addEventListener('click', ()=>{
+      const a = document.createElement('a'); a.download = 'big5-radar.png'; a.href = canvas.toDataURL('image/png'); a.click();
+    });
+
+    const rows = document.getElementById('rows');
+    const inputs = [];
+    function makeRow(idx){
+      const t = traits[idx];
+      const div = document.createElement('div'); div.className = 'row';
+      const label = document.createElement('label'); label.textContent = `${t.key} – ${t.high}`;
+      const slider = document.createElement('input'); slider.type = 'range'; slider.min = '0'; slider.max = '4'; slider.step = '1'; slider.value = String(values[idx]);
+      const number = document.createElement('input'); number.type = 'number'; number.min = '0'; number.max = '4'; number.step = '0.5'; number.inputMode = 'decimal'; number.className = 'num'; number.value = values[idx].toFixed(1);
+      slider.addEventListener('input', ()=>{ const v = clamp(parseFloat(slider.value),0,4); values[idx] = v; number.value = (Math.round(v*2)/2).toFixed(1); draw(); });
+      number.addEventListener('input', ()=>{ const raw = parseFloat(number.value); const v = Number.isFinite(raw) ? clamp(raw,0,4) : 0; values[idx] = v; slider.value = String(Math.round(v)); draw(); });
+      div.appendChild(label);
+      const right = document.createElement('div'); right.style.display = 'flex'; right.style.alignItems = 'center'; right.style.gap = '8px'; right.appendChild(slider); right.appendChild(number);
+      div.appendChild(right);
+      rows.appendChild(div);
+      inputs.push({ slider, number });
+    }
+
+    for(let i=0;i<traits.length;i++) makeRow(i);
+
+    function updateInputs(){ inputs.forEach((io,i)=>{ io.slider.value = String(values[i]); io.number.value = values[i].toFixed(1); }); }
+
+    // Smoke tests
+    (function tests(){
+      // 5 Punkte, 72° Abstand
+      for(let i=0;i<traits.length;i++){
+        const a = traits[i].angle; const b = traits[(i+1)%traits.length].angle; const delta = (a - b + 360)%360; console.assert(Math.round(delta) === 72 || Math.round(delta) === 288, 'Angle spacing ~72°');
+      }
+      const p = toXY(0,10); console.assert(Number.isFinite(p.x) && Number.isFinite(p.y), 'toXY finite');
+    })();
+
+    draw();
+  })();
+  </script>
+</body>
+</html>

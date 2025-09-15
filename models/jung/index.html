@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jung Radar - Standalone</title>
+  <style>
+    :root { --accent: #4285f4; }
+    html, body { height: 100%; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, sans-serif; background: #fff; color: #222; }
+    .wrap { max-width: 1000px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: 420px 1fr; gap: 16px; }
+    @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } }
+    canvas { display: block; border: 1px solid #e5e5e5; background: #fff; }
+    .hint { margin-top: 8px; font-size: 12px; color: #666; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+    .btn { padding: 8px 12px; border: 1px solid #d0d0d0; border-radius: 12px; background: #fff; cursor: pointer; }
+    .btn:hover { background: #f6f6f6; }
+    .panel { border: 1px solid #e5e5e5; border-radius: 14px; padding: 12px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .num { width: 72px; padding: 6px 8px; border: 1px solid #ccc; border-radius: 8px; text-align: right; }
+    label.inline { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+    .small { font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <canvas id="radar" width="400" height="400"></canvas>
+      <div class="hint">Scale 0-4 · labels near ring · neighbor connections</div>
+      <div class="controls">
+        <label class="inline">Preset
+          <select id="preset"></select>
+        </label>
+        <button class="btn" id="reset">Reset</button>
+        <label class="inline"><input type="checkbox" id="points" checked> Show points</label>
+        <label class="inline">Fill opacity
+          <input type="range" id="alpha" min="0" max="1" step="0.05" value="0.3">
+          <span class="small" id="alphaVal">0.30</span>
+        </label>
+        <button class="btn" id="savePng">Save PNG</button>
+      </div>
+    </div>
+    <div>
+      <div class="grid" id="axisGrid"></div>
+      <div class="hint">Axis order: E -> T -> S -> I -> F -> N. Values are clamped to 0..4.</div>
+    </div>
+  </div>
+
+  <script>
+  (function () {
+    const SIZE = 400, center = { x: SIZE / 2, y: SIZE / 2 }, levels = 4, maxRadius = 160, labelPad = 12;
+    const axes = [
+      { key: 'E', label: 'Extraversion', angle: 90 },
+      { key: 'T', label: 'Thinking', angle: 30 },
+      { key: 'S', label: 'Sensing', angle: 330 },
+      { key: 'I', label: 'Introversion', angle: 270 },
+      { key: 'F', label: 'Feeling', angle: 210 },
+      { key: 'N', label: 'Intuition', angle: 150 },
+    ];
+    const presets = [
+      { name: 'Extraverted Thinking (Te)', values: [3.5, 3.2, 2.6, 0.5, 0.8, 1.8] },
+      { name: 'Extraverted Feeling (Fe)', values: [3.5, 0.8, 1.8, 0.5, 3.2, 2.6] },
+      { name: 'Extraverted Sensing (Se)', values: [3.5, 2.2, 3.2, 0.5, 1.8, 0.8] },
+      { name: 'Extraverted Intuition (Ne)', values: [3.5, 2.2, 0.8, 0.5, 1.8, 3.2] },
+      { name: 'Introverted Thinking (Ti)', values: [0.5, 3.2, 1.8, 3.5, 0.8, 2.2] },
+      { name: 'Introverted Feeling (Fi)', values: [0.5, 0.8, 1.6, 3.5, 3.2, 2.4] },
+      { name: 'Introverted Sensing (Si)', values: [0.5, 2.0, 3.2, 3.5, 1.8, 0.8] },
+      { name: 'Introverted Intuition (Ni)', values: [0.5, 2.0, 0.8, 3.5, 1.8, 3.2] },
+    ];
+    let values = presets[0].values.slice();
+    let showPoints = true; let fillAlpha = 0.3;
+
+    const canvas = document.getElementById('radar');
+    const ctx = canvas.getContext('2d');
+
+    function clamp(v, lo = 0, hi = 4) { return Math.max(lo, Math.min(hi, v)); }
+    function d2r(d) { return Math.PI * d / 180; }
+    function toXY(angleDeg, radius) {
+      const a = d2r(angleDeg);
+      return { x: center.x + radius * Math.cos(a), y: center.y - radius * Math.sin(a) };
+    }
+
+    function draw() {
+      const DPR = window.devicePixelRatio || 1;
+      canvas.width = SIZE * DPR;
+      canvas.height = SIZE * DPR;
+      canvas.style.width = SIZE + 'px';
+      canvas.style.height = SIZE + 'px';
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      ctx.clearRect(0, 0, SIZE, SIZE);
+
+      // rings
+      ctx.strokeStyle = '#e0e0e0'; ctx.lineWidth = 1;
+      for (let i = 1; i <= levels; i++) {
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, i * maxRadius / levels, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // axes
+      ctx.strokeStyle = '#666'; ctx.lineWidth = 1.5;
+      axes.forEach(ax => {
+        const p = toXY(ax.angle, maxRadius);
+        ctx.beginPath(); ctx.moveTo(center.x, center.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+      });
+
+      // labels
+      ctx.fillStyle = '#333'; ctx.font = '12px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      axes.forEach(ax => { const p = toXY(ax.angle, maxRadius + labelPad); ctx.fillText(ax.label, p.x, p.y); });
+
+      // scale numbers
+      ctx.fillStyle = '#999'; ctx.font = '10px Arial'; ctx.textAlign = 'left';
+      for (let i = 0; i <= levels; i++) { const r = i * maxRadius / levels; ctx.fillText(String(i), center.x + 8, center.y - r); }
+
+      // polygon
+      const pts = values.map((v, i) => toXY(axes[i].angle, clamp(v) / levels * maxRadius));
+      ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath();
+      ctx.fillStyle = 'rgba(66,133,244,' + fillAlpha + ')'; ctx.strokeStyle = 'rgb(66,133,244)'; ctx.lineWidth = 2; ctx.fill(); ctx.stroke();
+
+      if (showPoints) { ctx.fillStyle = 'rgb(66,133,244)'; pts.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill(); }); }
+    }
+
+    // UI wiring
+    const presetSel = document.getElementById('preset');
+    presets.forEach((p, idx) => { const opt = document.createElement('option'); opt.value = String(idx); opt.textContent = p.name; presetSel.appendChild(opt); });
+    presetSel.addEventListener('change', () => { const idx = parseInt(presetSel.value, 10); if (!Number.isNaN(idx)) values = presets[idx].values.slice(); updateInputsFromValues(); draw(); });
+
+    document.getElementById('reset').addEventListener('click', () => { values = new Array(axes.length).fill(0); updateInputsFromValues(); draw(); });
+
+    const pointsCb = document.getElementById('points');
+    pointsCb.addEventListener('change', () => { showPoints = pointsCb.checked; draw(); });
+
+    const alphaRange = document.getElementById('alpha');
+    const alphaVal = document.getElementById('alphaVal');
+    alphaRange.addEventListener('input', () => { fillAlpha = Math.max(0, Math.min(1, parseFloat(alphaRange.value) || 0)); alphaVal.textContent = fillAlpha.toFixed(2); draw(); });
+
+    document.getElementById('savePng').addEventListener('click', () => { const a = document.createElement('a'); a.download = 'jung-radar.png'; a.href = canvas.toDataURL('image/png'); a.click(); });
+
+    const axisGrid = document.getElementById('axisGrid');
+    const inputs = [];
+    axes.forEach((ax, i) => {
+      const div = document.createElement('div'); div.className = 'panel';
+      const row = document.createElement('div'); row.className = 'row';
+      const label = document.createElement('div'); label.textContent = ax.label; label.className = 'small';
+      const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = '4'; input.step = '0.1'; input.className = 'num';
+      input.addEventListener('input', () => { const v = clamp(parseFloat(input.value)); values[i] = Number.isFinite(v) ? v : 0; draw(); });
+      row.appendChild(label); row.appendChild(input); div.appendChild(row); axisGrid.appendChild(div); inputs.push(input);
+    });
+
+    function updateInputsFromValues() { inputs.forEach((inp, i) => { inp.value = (Math.round(values[i] * 10) / 10).toFixed(1); }); }
+
+    // Smoke tests in console
+    (function tests() {
+      presets.forEach((p, idx) => { console.assert(p.values.length === axes.length, 'Preset len', idx, p.values.length); p.values.forEach((v, vi) => console.assert(v >= 0 && v <= 4, 'Preset range', idx, vi, v)); });
+      console.assert(clamp(-1) === 0, 'clamp(-1) == 0');
+      console.assert(clamp(5) === 4, 'clamp(5) == 4');
+      const p0 = toXY(90, 10); console.assert(Number.isFinite(p0.x) && Number.isFinite(p0.y), 'toXY finite');
+    })();
+
+    updateInputsFromValues();
+    draw();
+  })();
+  </script>
+</body>
+</html>

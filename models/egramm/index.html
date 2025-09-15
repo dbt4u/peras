@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Enneagram Radar v1</title>
+  <style>
+    :root { --accent: #7c3aed; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, sans-serif; color: #111; background: #fafafa; }
+
+    /* Sticky, glassy title bar */
+    .titlebar {
+      position: fixed; left: 50%; transform: translateX(-50%); top: 12px;
+      width: min(1100px, calc(100% - 24px));
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 14px; border-radius: 16px;
+      background: rgba(255,255,255,0.65);
+      backdrop-filter: saturate(120%) blur(10px);
+      border: 1px solid rgba(0,0,0,0.08);
+      box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+      z-index: 1000;
+    }
+    .titlebar h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 0.2px; }
+    .titlebar .meta { font-size: 12px; color: #555; }
+
+    .wrap { width: min(1100px, 100%); margin: 0 auto; padding: 96px 12px 24px; }
+    .grid { display: grid; grid-template-columns: 520px 1fr; gap: 16px; }
+    @media (max-width: 1020px) { .grid { grid-template-columns: 1fr; } }
+
+    canvas { display: block; border: 1px solid #e7e7e7; background: #fff; border-radius: 12px; }
+    .panel { border: 1px solid #e7e7e7; background: #fff; border-radius: 12px; padding: 12px; }
+
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+    .btn { padding: 8px 12px; border-radius: 12px; border: 1px solid #d6d6d6; background: #fff; cursor: pointer; }
+    .btn:hover { background: #f5f3ff; }
+
+    .rows { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 520px) { .rows { grid-template-columns: 1fr; } }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .row label { font-size: 13px; color: #333; }
+    .num { width: 32px; padding: 6px 6px; border: 1px solid #ccc; border-radius: 8px; text-align: right; }
+    input[type="range"] { width: 140px; }
+    .small { font-size: 12px; color: #666; }
+
+    /* Hide number arrows */
+    input[type="number"]::-webkit-outer-spin-button,
+    input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type="number"] { -moz-appearance: textfield; }
+
+    .legend { margin-top: 8px; font-size: 12px; color: #555; line-height: 1.4; }
+    .names { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+    @media (max-width: 520px) { .names { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="titlebar">
+    <h1>Enneagram Radar v1</h1>
+    <div class="meta">9 types, scale 0..4, step 0.5 · rim labels are type names</div>
+  </header>
+
+  <main class="wrap">
+    <div class="grid">
+      <div>
+        <canvas id="radar" width="520" height="520"></canvas>
+        <div class="controls">
+          <label class="small">Fill opacity
+            <input type="range" id="alpha" min="0" max="1" step="0.05" value="0.30">
+          </label>
+          <label class="small"><input type="checkbox" id="points" checked> Show points</label>
+          <label class="small"><input type="checkbox" id="symbol" checked> Show symbol</label>
+          <label class="small">Highlight
+            <select id="hlMode">
+              <option value="none">None</option>
+              <option value="growth">Growth</option>
+              <option value="stress">Stress</option>
+            </select>
+          </label>
+          <label class="small">Primary
+            <select id="primary"></select>
+          </label>
+          <button class="btn" id="savePng">Save PNG</button>
+          <button class="btn" id="reset">Reset</button>
+        </div>
+        <div class="legend">
+          Rim labels: type names; positions follow 9 at top, then 1…8 clockwise. Symbol overlay shows triangle (3–6–9) and hexad (1–4–2–8–5–7).
+        </div>
+      </div>
+      <div class="panel">
+        <div class="rows" id="rows"></div>
+        <div class="legend">Value vector [1..9] in order [9,1,2,3,4,5,6,7,8] · Range 0..4, step 0.5.</div>
+        <div class="names" id="names"></div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+  (function(){
+    const SIZE = 520;
+    const center = { x: SIZE/2, y: SIZE/2 };
+    const levels = 4;             // rings for 1..4
+    const maxRadius = 200;        // usable radius
+    const labelPad = 24;          // rim label offset
+
+    // Types with canonical clockwise layout: 9 at top, then 1..8
+    const types = [
+      { num: 9, name: 'Peacemaker',   angle: 90  },
+      { num: 1, name: 'Reformer',     angle: 50  },
+      { num: 2, name: 'Helper',       angle: 10  },
+      { num: 3, name: 'Achiever',     angle: 330 },
+      { num: 4, name: 'Individualist',angle: 290 },
+      { num: 5, name: 'Investigator', angle: 250 },
+      { num: 6, name: 'Loyalist',     angle: 210 },
+      { num: 7, name: 'Enthusiast',   angle: 170 },
+      { num: 8, name: 'Challenger',   angle: 130 },
+    ];
+
+    // Map type number to index in the types array
+    const numIndex = Object.fromEntries(types.map((t, i) => [t.num, i]));
+
+    // Growth (integration) and Stress (disintegration) targets
+    const growthMap = { 1:7, 2:4, 3:6, 4:1, 5:8, 6:9, 7:5, 8:2, 9:3 };
+    const stressMap = { 1:4, 2:8, 3:9, 4:2, 5:7, 6:3, 7:1, 8:5, 9:6 };
+
+    let values = [0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5]; // baseline not-zero
+    let showPoints = true; let showSymbol = true; let fillAlpha = 0.30;
+    let hlMode = 'none'; let primary = 9;
+
+    const canvas = document.getElementById('radar');
+    const ctx = canvas.getContext('2d');
+
+    function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+    function d2r(d){ return Math.PI * d / 180; }
+    function toXY(angleDeg, radius){
+      const a = d2r(angleDeg);
+      return { x: center.x + radius * Math.cos(a), y: center.y - radius * Math.sin(a) };
+    }
+
+    function drawLine(a, b, style='#cbd5e1', width=1.2){
+      ctx.strokeStyle = style; ctx.lineWidth = width;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+
+    function draw(){
+      const DPR = window.devicePixelRatio || 1;
+      canvas.width = SIZE * DPR; canvas.height = SIZE * DPR; canvas.style.width = SIZE+'px'; canvas.style.height = SIZE+'px';
+      ctx.setTransform(DPR,0,0,DPR,0,0);
+      ctx.clearRect(0,0,SIZE,SIZE);
+
+      // Rings (1..4)
+      ctx.strokeStyle = '#e4e4e7'; ctx.lineWidth = 1;
+      for(let i=1;i<=levels;i++){
+        ctx.beginPath(); ctx.arc(center.x, center.y, i*maxRadius/levels, 0, Math.PI*2); ctx.stroke();
+      }
+
+      // Spokes from center
+      ctx.strokeStyle = '#9ca3af'; ctx.lineWidth = 1.2;
+      types.forEach(t => { const p = toXY(t.angle, maxRadius); drawLine(center, p, '#9ca3af', 1.2); });
+
+      // Rim labels: type names with angle-aware alignment
+      ctx.fillStyle = '#111'; ctx.font = '12px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto'; ctx.textBaseline = 'middle';
+      types.forEach(t => {
+        const outer = toXY(t.angle, maxRadius + labelPad + 6);
+        const a = ((t.angle % 360) + 360) % 360;
+        if (a > 100 && a < 260) ctx.textAlign = 'right';
+        else if ((a >= 80 && a <= 100) || (a >= 260 && a <= 280)) ctx.textAlign = 'center';
+        else ctx.textAlign = 'left';
+        ctx.fillText(t.name, outer.x, outer.y);
+      });
+
+      // Scale marks near center
+      ctx.fillStyle = '#6b7280'; ctx.font = '10px ui-sans-serif, system-ui'; ctx.textAlign = 'left';
+      for(let i=0;i<=levels;i++){ const r = i*maxRadius/levels; ctx.fillText(String(i), center.x + 8, center.y - r); }
+
+      // Enneagram symbol overlay
+      if(showSymbol){
+        // Triangle 3-6-9
+        const tri = [3,6,9].map(n => toXY(types[numIndex[n]].angle, maxRadius));
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(tri[0].x, tri[0].y); for(let i=1;i<tri.length;i++) ctx.lineTo(tri[i].x, tri[i].y); ctx.closePath(); ctx.stroke();
+        // Hexad 1-4-2-8-5-7
+        const hexSeq = [1,4,2,8,5,7];
+        ctx.beginPath(); const p0 = toXY(types[numIndex[hexSeq[0]]].angle, maxRadius); ctx.moveTo(p0.x, p0.y);
+        for(let i=1;i<hexSeq.length;i++){ const pt = toXY(types[numIndex[hexSeq[i]]].angle, maxRadius); ctx.lineTo(pt.x, pt.y); }
+        ctx.closePath(); ctx.stroke();
+      }
+
+      // Polygon from values in [9,1,2,3,4,5,6,7,8] order
+      const pts = values.map((v,i)=> toXY(types[i].angle, clamp(v,0,4)/4 * maxRadius));
+      ctx.beginPath(); pts.forEach((p,i)=> i? ctx.lineTo(p.x,p.y) : ctx.moveTo(p.x,p.y)); ctx.closePath();
+      ctx.fillStyle = `rgba(124,58,237,${fillAlpha})`; ctx.strokeStyle = 'rgb(124,58,237)'; ctx.lineWidth = 2; ctx.fill(); ctx.stroke();
+      if(showPoints){ ctx.fillStyle = 'rgb(124,58,237)'; pts.forEach(p=>{ ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill(); }); }
+
+      // Highlight growth or stress from primary
+      if(hlMode !== 'none'){
+        const from = primary; const to = hlMode === 'growth' ? growthMap[from] : stressMap[from];
+        const fromP = toXY(types[numIndex[from]].angle, (clamp(values[numIndex[from]],0,4)/4) * maxRadius);
+        const toP = toXY(types[numIndex[to]].angle, (clamp(values[numIndex[to]],0,4)/4) * maxRadius);
+        drawLine(fromP, toP, hlMode==='growth' ? '#10b981' : '#ef4444', 2.5);
+        // small arrowhead at target
+        const ang = Math.atan2(toP.y - fromP.y, toP.x - fromP.x);
+        const ah = 8; const back1 = { x: toP.x - ah*Math.cos(ang - Math.PI/8), y: toP.y - ah*Math.sin(ang - Math.PI/8) };
+        const back2 = { x: toP.x - ah*Math.cos(ang + Math.PI/8), y: toP.y - ah*Math.sin(ang + Math.PI/8) };
+        ctx.fillStyle = hlMode==='growth' ? '#10b981' : '#ef4444';
+        ctx.beginPath(); ctx.moveTo(toP.x, toP.y); ctx.lineTo(back1.x, back1.y); ctx.lineTo(back2.x, back2.y); ctx.closePath(); ctx.fill();
+      }
+    }
+
+    // UI wiring
+    const pointsCb = document.getElementById('points');
+    const symbolCb = document.getElementById('symbol');
+    const alphaRange = document.getElementById('alpha');
+    const resetBtn = document.getElementById('reset');
+    const saveBtn = document.getElementById('savePng');
+    const hlSel = document.getElementById('hlMode');
+    const primarySel = document.getElementById('primary');
+
+    // primary options 1..9, default 9
+    for(let n of [1,2,3,4,5,6,7,8,9]){ const o = document.createElement('option'); o.value = String(n); o.textContent = String(n); primarySel.appendChild(o); }
+    primarySel.value = '9';
+
+    pointsCb.addEventListener('change', ()=>{ showPoints = pointsCb.checked; draw(); });
+    symbolCb.addEventListener('change', ()=>{ showSymbol = symbolCb.checked; draw(); });
+    alphaRange.addEventListener('input', ()=>{ fillAlpha = clamp(parseFloat(alphaRange.value)||0, 0, 1); draw(); });
+    hlSel.addEventListener('change', ()=>{ hlMode = hlSel.value; draw(); });
+    primarySel.addEventListener('change', ()=>{ const n = parseInt(primarySel.value,10); if(!Number.isNaN(n)) { primary = n; draw(); } });
+
+    resetBtn.addEventListener('click', ()=>{ values = new Array(9).fill(0.5); updateInputs(); draw(); });
+    saveBtn.addEventListener('click', ()=>{ const a = document.createElement('a'); a.download = 'enneagram-radar.png'; a.href = canvas.toDataURL('image/png'); a.click(); });
+
+    const rows = document.getElementById('rows');
+    const namesDiv = document.getElementById('names');
+    const inputs = [];
+
+    function makeRow(i){
+      const t = types[i];
+      const div = document.createElement('div'); div.className = 'row';
+      const label = document.createElement('label'); label.textContent = `${t.num} – ${t.name}`;
+      const slider = document.createElement('input'); slider.type = 'range'; slider.min = '0'; slider.max = '4'; slider.step = '1'; slider.value = String(values[i]);
+      const number = document.createElement('input'); number.type = 'number'; number.min = '0'; number.max = '4'; number.step = '0.5'; number.inputMode = 'decimal'; number.className = 'num'; number.value = values[i].toFixed(1);
+      slider.addEventListener('input', ()=>{ const v = clamp(parseFloat(slider.value),0,4); values[i] = v; number.value = (Math.round(v*2)/2).toFixed(1); draw(); });
+      number.addEventListener('input', ()=>{ const raw = parseFloat(number.value); const v = Number.isFinite(raw) ? clamp(raw,0,4) : 0; values[i] = v; slider.value = String(Math.round(v)); draw(); });
+      div.appendChild(label);
+      const right = document.createElement('div'); right.style.display = 'flex'; right.style.alignItems = 'center'; right.style.gap = '8px'; right.appendChild(slider); right.appendChild(number);
+      div.appendChild(right);
+      rows.appendChild(div);
+      inputs.push({ slider, number });
+    }
+
+    for(let i=0;i<types.length;i++) makeRow(i);
+
+    // Names grid for quick reference
+    const order = [1,2,3,4,5,6,7,8,9];
+    order.forEach(n => {
+      const t = types[numIndex[n]];
+      const item = document.createElement('div'); item.textContent = `${t.num} ${t.name}`; namesDiv.appendChild(item);
+    });
+
+    function updateInputs(){ inputs.forEach((io,i)=>{ io.slider.value = String(values[i]); io.number.value = values[i].toFixed(1); }); }
+
+    // Smoke tests
+    (function tests(){
+      // 1) Equal spacing ~40°
+      for(let i=0;i<types.length;i++){
+        const a = types[i].angle; const b = types[(i+1)%types.length].angle; const delta = (a - b + 360)%360; console.assert(Math.abs(Math.round(delta) - 40) <= 1 || Math.abs(Math.round(delta) - 320) <= 1, 'Angle spacing ~40°');
+      }
+      // 2) toXY finite
+      const p = toXY(0,10); console.assert(Number.isFinite(p.x) && Number.isFinite(p.y), 'toXY finite');
+      // 3) mappings exist & are valid type nums
+      for(let n=1;n<=9;n++){ console.assert(numIndex[n] !== undefined, 'numIndex exists for', n); console.assert(growthMap[n] && stressMap[n], 'maps ok for', n); }
+      // 4) values length & bounds
+      console.assert(values.length === 9, 'values length 9');
+      values.forEach(v => console.assert(v >= 0 && v <= 4, 'value in 0..4'));
+      // 5) draw runs without throwing
+      try { draw(); console.assert(true, 'draw ok'); } catch(e){ console.error('draw failed', e); }
+    })();
+
+    draw();
+  })();
+  </script>
+</body>
+</html>

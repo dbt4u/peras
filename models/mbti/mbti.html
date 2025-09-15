@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MBTI-Radar</title>
+  <style>
+    :root { --accent: #4285f4; }
+    html, body { height: 100%; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, sans-serif; background: #fff; color: #222; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: 520px 1fr; gap: 16px; }
+    @media (max-width: 1000px) { .wrap { grid-template-columns: 1fr; } }
+    canvas { display: block; border: 1px solid #e5e5e5; background: #fff; }
+    .hint { margin-top: 8px; font-size: 12px; color: #666; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+    .btn { padding: 8px 12px; border: 1px solid #d0d0d0; border-radius: 12px; background: #fff; cursor: pointer; }
+    .btn:hover { background: #f6f6f6; }
+    .panel { border: 1px solid #e5e5e5; border-radius: 14px; padding: 12px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .num { width: 40px; padding: 6px 8px; border: 1px solid #ccc; border-radius: 8px; text-align: right; }
+    input[type="range"] { width: 140px; }
+    label.inline { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+    .small { font-size: 12px; color: #666; }
+    .legend { margin-top: 8px; font-size: 12px; color: #555; line-height: 1.4; }
+    /* hide number input spin buttons */
+    input[type="number"]::-webkit-outer-spin-button,
+    input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type="number"] { -moz-appearance: textfield; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <canvas id="radar" width="480" height="480"></canvas>
+      <div class="hint">Scale 0..4, step 1. 8 endpoints (E,S,T,J,I,N,F,P). Four axes run between opposite endpoints: E-I, S-N, T-F, J-P.</div>
+      <div class="controls">
+        <label class="inline">Preset
+          <select id="preset"></select>
+        </label>
+        <button class="btn" id="reset">Reset</button>
+        <label class="inline"><input type="checkbox" id="points" checked> Show points</label>
+        <label class="inline">Fill opacity
+          <input type="range" id="alpha" min="0" max="1" step="0.05" value="0.3">
+          <span class="small" id="alphaVal">0.30</span>
+        </label>
+        <button class="btn" id="savePng">Save PNG</button>
+      </div>
+      <div class="legend">
+        Endpoints with labels: E Extraversion, I Introversion, S Sensing, N Intuition, T Thinking, F Feeling, J Judging, P Perceiving.
+      </div>
+    </div>
+    <div>
+      <div class="grid" id="axisGrid"></div>
+      <div class="hint">Vector order (8 values): [E, S, T, J, I, N, F, P]. Values are clamped to 0..4.</div>
+    </div>
+  </div>
+
+  <script>
+  (function () {
+    const SIZE = 480, center = { x: SIZE / 2, y: SIZE / 2 }, levels = 4, maxRadius = 190, labelPad = 18;
+
+    // Eight endpoints placed clockwise so polygon connects neighbors cleanly.
+    // Pairs are diametrically opposite: (E,I), (S,N), (T,F), (J,P)
+    const poles = [
+      { key: 'E', label: 'Extraversion', angle: 90,  pair: 'I' },   // top
+      { key: 'S', label: 'Sensing',      angle: 45,  pair: 'N' },   // top-right
+      { key: 'T', label: 'Thinking',     angle: 0,   pair: 'F' },   // right
+      { key: 'J', label: 'Judging',      angle: 315, pair: 'P' },   // bottom-right
+      { key: 'I', label: 'Introversion', angle: 270, pair: 'E' },   // bottom
+      { key: 'N', label: 'Intuition',    angle: 225, pair: 'S' },   // bottom-left
+      { key: 'F', label: 'Feeling',      angle: 180, pair: 'T' },   // left
+      { key: 'P', label: 'Perceiving',   angle: 135, pair: 'J' },   // top-left
+    ];
+
+    // 4-dim presets (signed) converted to 8 endpoints (0..4) with 0.5 baseline for the non-preferred pole
+    // vec4 order: [E-I, S-N, T-F, J-P] with values in {-3, 0, +3}
+    const presets4 = [
+      { short: 'ISTJ', name: 'ISTJ - Logistician / Inspector',   vec4: [-3, +3, +3, +3] },
+      { short: 'ISFJ', name: 'ISFJ - Defender / Protector',      vec4: [-3, +3, -3, +3] },
+      { short: 'INFJ', name: 'INFJ - Advocate / Counselor',      vec4: [-3, -3, -3, +3] },
+      { short: 'INTJ', name: 'INTJ - Architect / Mastermind',    vec4: [-3, -3, +3, +3] },
+      { short: 'ISTP', name: 'ISTP - Virtuoso / Crafter',        vec4: [-3, +3, +3, -3] },
+      { short: 'ISFP', name: 'ISFP - Adventurer / Composer',     vec4: [-3, +3, -3, -3] },
+      { short: 'INFP', name: 'INFP - Mediator / Healer',         vec4: [-3, -3, -3, -3] },
+      { short: 'INTP', name: 'INTP - Logician / Architect',      vec4: [-3, -3, +3, -3] },
+      { short: 'ESTP', name: 'ESTP - Entrepreneur / Promoter',   vec4: [+3, +3, +3, -3] },
+      { short: 'ESFP', name: 'ESFP - Entertainer / Performer',   vec4: [+3, +3, -3, -3] },
+      { short: 'ENFP', name: 'ENFP - Campaigner / Champion',     vec4: [+3, -3, -3, -3] },
+      { short: 'ENTP', name: 'ENTP - Debater / Inventor',        vec4: [+3, -3, +3, -3] },
+      { short: 'ESTJ', name: 'ESTJ - Executive / Supervisor',    vec4: [+3, +3, +3, +3] },
+      { short: 'ESFJ', name: 'ESFJ - Consul / Provider',         vec4: [+3, +3, -3, +3] },
+      { short: 'ENFJ', name: 'ENFJ - Protagonist / Teacher',     vec4: [+3, -3, -3, +3] },
+      { short: 'ENTJ', name: 'ENTJ - Commander / Fieldmarshal',  vec4: [+3, -3, +3, +3] },
+    ];
+
+    function vec4ToVec8(vec4) {
+      // vec8 order matches poles: [E,S,T,J,I,N,F,P]
+      const out = { E:0,S:0,T:0,J:0,I:0,N:0,F:0,P:0 };
+      const abs = (v) => Math.min(4, Math.max(0, Math.abs(v)));
+      const base = 0.5; // use 0.5 instead of 0 for the non-preferred pole
+      // E-I
+      if (vec4[0] > 0) { out.E = abs(vec4[0]); out.I = base; }
+      else if (vec4[0] < 0) { out.E = base; out.I = abs(vec4[0]); }
+      else { out.E = base; out.I = base; }
+      // S-N
+      if (vec4[1] > 0) { out.S = abs(vec4[1]); out.N = base; }
+      else if (vec4[1] < 0) { out.S = base; out.N = abs(vec4[1]); }
+      else { out.S = base; out.N = base; }
+      // T-F
+      if (vec4[2] > 0) { out.T = abs(vec4[2]); out.F = base; }
+      else if (vec4[2] < 0) { out.T = base; out.F = abs(vec4[2]); }
+      else { out.T = base; out.F = base; }
+      // J-P
+      if (vec4[3] > 0) { out.J = abs(vec4[3]); out.P = base; }
+      else if (vec4[3] < 0) { out.J = base; out.P = abs(vec4[3]); }
+      else { out.J = base; out.P = base; }
+      return [out.E,out.S,out.T,out.J,out.I,out.N,out.F,out.P];
+    }
+
+    const presets = presets4.map(p => ({ short: p.short, name: p.name, vec8: vec4ToVec8(p.vec4) }));
+
+    let values = presets[0].vec8.slice(); // 8 values 0..4 (with possible 0.5)
+    let showPoints = true; let fillAlpha = 0.30;
+
+    const canvas = document.getElementById('radar');
+    const ctx = canvas.getContext('2d');
+
+    function clamp0to4(v) { return Math.max(0, Math.min(4, v)); }
+    function d2r(d) { return Math.PI * d / 180; }
+    function toXY(angleDeg, radius) {
+      const a = d2r(angleDeg);
+      return { x: center.x + radius * Math.cos(a), y: center.y - radius * Math.sin(a) };
+    }
+
+    function draw() {
+      const DPR = window.devicePixelRatio || 1;
+      canvas.width = SIZE * DPR;
+      canvas.height = SIZE * DPR;
+      canvas.style.width = SIZE + 'px';
+      canvas.style.height = SIZE + 'px';
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      ctx.clearRect(0, 0, SIZE, SIZE);
+
+      // rings (1..4)
+      ctx.strokeStyle = '#e0e0e0'; ctx.lineWidth = 1;
+      for (let i = 1; i <= levels; i++) {
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, i * maxRadius / levels, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // pair axes: draw diameters for EI, SN, TF, JP
+      ctx.strokeStyle = '#666'; ctx.lineWidth = 1.5;
+      function drawDiameter(a1, a2) {
+        const p1 = toXY(a1, maxRadius), p2 = toXY(a2, maxRadius);
+        ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+      }
+      drawDiameter(90, 270);   // E-I
+      drawDiameter(45, 225);   // S-N
+      drawDiameter(0, 180);    // T-F
+      drawDiameter(315, 135);  // J-P
+
+      // endpoint labels
+      ctx.fillStyle = '#333'; ctx.font = '12px Arial'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      poles.forEach(p => {
+        const pt = toXY(p.angle, maxRadius + labelPad);
+        ctx.fillText(p.key + ' ' + p.label, pt.x, pt.y);
+      });
+
+      // scale ticks legend (0..4) near top-right of center
+      ctx.fillStyle = '#999'; ctx.font = '10px Arial'; ctx.textAlign = 'left';
+      for (let i = 0; i <= levels; i++) { const r = i * maxRadius / levels; ctx.fillText(String(i), center.x + 10, center.y - r); }
+
+      // polygon points from 8 values in pole order
+      const pts = values.map((v, i) => toXY(poles[i].angle, (clamp0to4(v) / 4) * maxRadius));
+      ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath();
+      ctx.fillStyle = 'rgba(66,133,244,' + fillAlpha + ')'; ctx.strokeStyle = 'rgb(66,133,244)'; ctx.lineWidth = 2; ctx.fill(); ctx.stroke();
+
+      if (showPoints) { ctx.fillStyle = 'rgb(66,133,244)'; pts.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill(); }); }
+    }
+
+    // UI wiring
+    const presetSel = document.getElementById('preset');
+    presets.forEach((p, idx) => { const opt = document.createElement('option'); opt.value = String(idx); opt.textContent = p.short + ' - ' + p.name; presetSel.appendChild(opt); });
+    presetSel.addEventListener('change', () => { const idx = parseInt(presetSel.value, 10); if (!Number.isNaN(idx)) { values = presets[idx].vec8.slice(); updateInputsFromValues(); draw(); } });
+
+    document.getElementById('reset').addEventListener('click', () => { values = new Array(poles.length).fill(0); updateInputsFromValues(); draw(); });
+
+    const pointsCb = document.getElementById('points');
+    pointsCb.addEventListener('change', () => { showPoints = pointsCb.checked; draw(); });
+
+    const alphaRange = document.getElementById('alpha');
+    const alphaVal = document.getElementById('alphaVal');
+    alphaRange.addEventListener('input', () => { fillAlpha = Math.max(0, Math.min(1, parseFloat(alphaRange.value) || 0)); alphaVal.textContent = fillAlpha.toFixed(2); draw(); });
+
+    document.getElementById('savePng').addEventListener('click', () => { const a = document.createElement('a'); a.download = 'mbti-radar.png'; a.href = canvas.toDataURL('image/png'); a.click(); });
+
+    const axisGrid = document.getElementById('axisGrid');
+    const inputs = [];
+    const poleIndex = { E:0,S:1,T:2,J:3,I:4,N:5,F:6,P:7 };
+    function makeRow(key) {
+      const p = poles[poleIndex[key]];
+      const div = document.createElement('div'); div.className = 'panel';
+      const row1 = document.createElement('div'); row1.className = 'row';
+      const name = document.createElement('div'); name.textContent = key + ' - ' + p.label; name.className = 'small';
+
+      const slider = document.createElement('input'); slider.type = 'range'; slider.min = '0'; slider.max = '4'; slider.step = '1';
+      const number = document.createElement('input'); number.type = 'number'; number.min = '0'; number.max = '4'; number.step = '0.5'; number.inputMode = 'decimal'; number.className = 'num';
+
+      slider.addEventListener('input', () => { const v = clamp0to4(parseFloat(slider.value)); values[poleIndex[key]] = v; number.value = (Math.round(v*2)/2).toFixed(1); draw(); });
+      number.addEventListener('input', () => { const v = clamp0to4(parseFloat(number.value)); values[poleIndex[key]] = Number.isFinite(v) ? v : 0; slider.value = String(values[poleIndex[key]]); draw(); });
+
+      row1.appendChild(name);
+      const controls = document.createElement('div'); controls.style.display = 'flex'; controls.style.alignItems = 'center'; controls.style.gap = '8px';
+      controls.appendChild(slider); controls.appendChild(number);
+      row1.appendChild(controls);
+      div.appendChild(row1);
+      axisGrid.appendChild(div);
+      inputs.push({ slider, number, key });
+    }
+
+    // Create controls in pole order
+    ['E','S','T','J','I','N','F','P'].forEach(makeRow);
+
+    function updateInputsFromValues() {
+      inputs.forEach(({ slider, number, key }) => {
+        const idx = poleIndex[key]; const v = values[idx];
+        slider.value = String(v); number.value = (Math.round(v*2)/2).toFixed(1);
+      });
+    }
+
+    // Smoke tests in console
+    (function tests() {
+      // 1) preset conversion len/range (.5 allowed)
+      presets.forEach((p, idx) => {
+        console.assert(p.vec8.length === 8, 'Preset vec8 length != 8', idx);
+        p.vec8.forEach((v, vi) => {
+          const ok = Number.isFinite(v) && v >= 0 && v <= 4 && Math.round(v*2) === v*2; // allow .5 steps
+          console.assert(ok, 'Preset vec8 out of range/step', idx, vi, v);
+        });
+      });
+      // 2) opposite angles are 180 apart
+      function angleOf(k){ return poles[poleIndex[k]].angle; }
+      console.assert((angleOf('E') - angleOf('I') + 360) % 360 === 180, 'E opposite I');
+      console.assert((angleOf('S') - angleOf('N') + 360) % 360 === 180, 'S opposite N');
+      console.assert((angleOf('T') - angleOf('F') + 360) % 360 === 180, 'T opposite F');
+      console.assert((angleOf('J') - angleOf('P') + 360) % 360 === 180, 'J opposite P');
+      // 3) geometry finite
+      const pt = toXY(0, 10); console.assert(Number.isFinite(pt.x) && Number.isFinite(pt.y), 'toXY finite');
+    })();
+
+    updateInputsFromValues();
+    draw();
+  })();
+  </script>
+</body>
+</html>
